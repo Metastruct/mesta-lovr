@@ -609,12 +609,19 @@ bool lovrHeadsetConnect(void) {
 #endif
     .applicationInfo.engineName = "LÖVR",
     .applicationInfo.engineVersion = (LOVR_VERSION_MAJOR << 24) + (LOVR_VERSION_MINOR << 16) + LOVR_VERSION_PATCH,
-    .applicationInfo.applicationName = "LÖVR",
+    .applicationInfo.applicationName = "LÖVR", // t.headset.name, below
     .applicationInfo.applicationVersion = 0,
     .applicationInfo.apiVersion = XR_API_VERSION_1_0,
     .enabledExtensionCount = enabledExtensionCount,
     .enabledExtensionNames = enabledExtensionNames
   };
+
+  if (state.config.name[0]) {
+    size_t length = strlen(state.config.name);
+    if (length >= XR_MAX_APPLICATION_NAME_SIZE) length = XR_MAX_APPLICATION_NAME_SIZE - 1;
+    memcpy(instanceInfo.applicationInfo.applicationName, state.config.name, length);
+    instanceInfo.applicationInfo.applicationName[length] = '\0';
+  }
 
   XRG(xrCreateInstance(&instanceInfo, &state.instance), "xrCreateInstance", fail);
   lovrFree(enabledExtensionNames);

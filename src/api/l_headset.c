@@ -7,6 +7,7 @@
 #include "core/maf.h"
 #include "util.h"
 #include <stdlib.h>
+#include <string.h>
 
 StringEntry lovrControllerSkeletonMode[] = {
   [SKELETON_NONE] = ENTRY("none"),
@@ -1321,6 +1322,16 @@ int luaopen_lovr_headset(lua_State* L) {
 
       lua_getfield(L, -1, "controllerskeleton");
       if (!lua_isnil(L, -1)) config.controllerSkeleton = luax_checkenum(L, -1, ControllerSkeletonMode, NULL);
+      lua_pop(L, 1);
+
+      lua_getfield(L, -1, "name");
+      if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t length;
+        const char* name = lua_tolstring(L, -1, &length);
+        length = length < sizeof(config.name) - 1 ? length : sizeof(config.name) - 1;
+        memcpy(config.name, name, length);
+        config.name[length] = '\0';
+      }
       lua_pop(L, 1);
 
       lua_getfield(L, -1, "extensions");

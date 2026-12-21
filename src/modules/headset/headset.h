@@ -52,6 +52,7 @@ typedef struct {
   ControllerSkeletonMode controllerSkeleton;
   uint32_t extensionCount;
   char* extensions;
+  char name[128];
 } HeadsetConfig;
 
 typedef struct {
