@@ -10,8 +10,8 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
-#ifndef LOVR_DISABLE_GRAPHICS
 #include "data/modelData.h"
+#ifndef LOVR_DISABLE_GRAPHICS
 #include "graphics/graphics.h"
 #endif
 
