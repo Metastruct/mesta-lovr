@@ -463,6 +463,15 @@ void lovrWorldDestruct(World* world) {
     job_spin();
   }
 
+  // Detach the Jolt listeners before destroying any bodies. Jolt fires activation
+  // and contact callbacks synchronously from RemoveBody/DestroyBody, and the engine's
+  // callbacks push Lua wrappers for this World. Once the World's refcount hits zero
+  // the struct is freed (lovrWorldDestroy), so wrappers created by late teardown
+  // callbacks would reference freed memory and corrupt the heap at exit. Detaching
+  // the listeners first guarantees teardown fires no callbacks at all.
+  JPH_PhysicsSystem_SetBodyActivationListener(world->system, NULL);
+  JPH_PhysicsSystem_SetContactListener(world->system, NULL);
+
   while (world->colliders) {
     Collider* collider = world->colliders;
     Collider* next = collider->next;
