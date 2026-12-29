@@ -722,9 +722,11 @@ bool lovrHeadsetConnect(void) {
 
   // View Configuration
 
+  // Stereo first: Monado offers quad views on every stereo headset by emulating them, with insets as large as the
+  // full views, so it's twice the pixels for nothing
   XrViewConfigurationType supportedViewConfigurations[] = {
-    XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO_WITH_FOVEATED_INSET,
     XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+    XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO_WITH_FOVEATED_INSET,
     XR_VIEW_CONFIGURATION_TYPE_PRIMARY_MONO
   };
 
@@ -1708,7 +1710,20 @@ bool lovrHeadsetUpdate(void) {
 
   if (SESSION_RUNNING(state.sessionState)) {
     state.lastDisplayTime = state.frameState.predictedDisplayTime;
-    XR(xrWaitFrame(state.session, NULL, &state.frameState), "xrWaitFrame");
+    XrResult waitResult = xrWaitFrame(state.session, NULL, &state.frameState);
+
+    // The runtime went away (crashed or was stopped): quit normally instead of raising an error, so projects can save
+    if (waitResult == XR_ERROR_SESSION_LOST || waitResult == XR_ERROR_INSTANCE_LOST) {
+      lovrLog(LOG_WARN, "XR", "The OpenXR runtime is gone, quitting");
+      state.sessionState = XR_SESSION_STATE_LOSS_PENDING;
+      lovrEventPush((Event) {
+        .type = EVENT_QUIT,
+        .data.quit.status = 1
+      });
+      return true;
+    }
+
+    XR(waitResult, "xrWaitFrame");
     state.waited = true;
 
     if (state.epoch == 0) {
@@ -4107,8 +4122,9 @@ static Texture* lovrSwapchainAcquire(Swapchain* swapchain) {
     for (;;) {
       XrResult result = xrWaitSwapchainImage(swapchain->handle, &waitInfo);
       if (XR_FAILED(result)) {
-        lovrLog(LOG_WARN, "XR", "OpenXR failed to wait on swapchain image (%d)", result);
-      } else {
+        xrthrow(result, "xrWaitSwapchainImage");
+        return NULL;
+      } else if (result != XR_TIMEOUT_EXPIRED) {
         swapchain->acquired = true;
         break;
       }
