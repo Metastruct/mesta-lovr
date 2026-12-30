@@ -2803,6 +2803,8 @@ Texture* lovrTextureImport(int fd, uint64_t size, uint32_t format, uint32_t widt
   if (!state.device.sharedTextures) problem = "This GPU driver does not support shared textures";
   else if (format != FORMAT_RGBA8 && format != FORMAT_BGRA8) problem = "Shared textures have to be rgba8 or bgra8";
   else if (width == 0 || height == 0 || width > limit || height > limit) problem = "Invalid shared texture size";
+  else if ((uint64_t) width * height * 4 >= 1 << 30) problem = "Memory for a Texture can not exceed 1GB";
+  else if (~state.features.formats[format][true] & GPU_FEATURE_SAMPLE) problem = "This GPU can not sample the shared texture format";
   else if (mipmaps == 0 || mipmaps > log2(MAX(width, height)) + 1) problem = "Invalid shared texture mipmap count";
 
   if (fd < 0 || problem) {

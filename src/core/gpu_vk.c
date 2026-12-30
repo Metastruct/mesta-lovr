@@ -747,6 +747,8 @@ static bool importTexture(gpu_texture* texture, gpu_texture_info* info, gpu_text
     if (result != VK_SUCCESS) vkerror(result, "vkBindImageMemory");
     vkDestroyImage(state.device, texture->handle, NULL);
     vkFreeMemory(state.device, texture->sharedMemory, NULL);
+    texture->handle = VK_NULL_HANDLE;
+    texture->sharedMemory = VK_NULL_HANDLE;
     return false;
   }
 
