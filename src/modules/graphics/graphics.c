@@ -16,6 +16,9 @@
 #include "monkey.h"
 #include "shaders.h"
 #include <math.h>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 #include <threads.h>
 #include <stdatomic.h>
 #include <assert.h>
@@ -1004,6 +1007,9 @@ void lovrGraphicsGetDevice(GraphicsDevice* device) {
   device->renderer = state.device.renderer;
   device->subgroupSize = state.device.subgroupSize;
   device->discrete = state.device.discrete;
+  device->sharedTextures = state.device.sharedTextures;
+  device->deviceUUID = state.device.deviceUUID;
+  device->driverUUID = state.device.driverUUID;
 }
 
 void lovrGraphicsGetFeatures(GraphicsFeatures* features) {
@@ -2644,10 +2650,19 @@ Texture* lovrTextureCreate(const TextureInfo* info) {
       ((info->imageCount > 0 && lovrImageGetLevelCount(info->images[0]) < mipmaps) ? GPU_TEXTURE_COPY_SRC | GPU_TEXTURE_COPY_DST : 0),
     .srgb = srgb,
     .handle = info->handle,
+    .sharedMemory = info->sharedMemory,
+    .sharedMemorySize = info->sharedMemorySize,
     .label = info->label
   };
 
-  if (!gpu_texture_init(texture->gpu, &gpuInfo)) {
+  texture->info.sharedMemory = 0;
+  bool success = gpu_texture_init(texture->gpu, &gpuInfo);
+
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (info->sharedMemory && gpuInfo.sharedMemory) close(info->sharedMemory - 1);
+#endif
+
+  if (!success) {
     lovrSetError("Failed to create texture: %s", gpu_get_error());
     lovrTextureDestroy(texture);
     return NULL;
@@ -2675,7 +2690,7 @@ Texture* lovrTextureCreate(const TextureInfo* info) {
       mipmapTexture(state.stream, texture, lovrImageGetLevelCount(info->images[0]) - 1, ~0u);
       mtx_unlock(&state.lock);
     }
-  } else if (!gpu_texture_upload(texture->gpu, &(gpu_upload_info) { 0 })) {
+  } else if (!info->sharedMemory && !gpu_texture_upload(texture->gpu, &(gpu_upload_info) { 0 })) {
     lovrSetError("Failed to upload images to texture: %s", gpu_get_error());
     lovrTextureDestroy(texture);
     return NULL;
@@ -2779,6 +2794,58 @@ Texture* lovrTextureCreate(const TextureInfo* info) {
   texture->sync->barrier = &state.barrier;
   state.textureMemory += texture->memorySize;
   return texture;
+}
+
+Texture* lovrTextureImport(int fd, uint64_t size, uint32_t format, uint32_t width, uint32_t height, uint32_t mipmaps, const char* label) {
+#if defined(__linux__) && !defined(__ANDROID__)
+  uint32_t limit = state.limits.textureSize2D;
+  const char* problem = NULL;
+  if (!state.device.sharedTextures) problem = "This GPU driver does not support shared textures";
+  else if (format != FORMAT_RGBA8 && format != FORMAT_BGRA8) problem = "Shared textures have to be rgba8 or bgra8";
+  else if (width == 0 || height == 0 || width > limit || height > limit) problem = "Invalid shared texture size";
+  else if (mipmaps == 0 || mipmaps > log2(MAX(width, height)) + 1) problem = "Invalid shared texture mipmap count";
+
+  if (fd < 0 || problem) {
+    if (fd >= 0) close(fd);
+    lovrSetError("%s", problem ? problem : "Invalid file descriptor");
+    return NULL;
+  }
+
+  return lovrTextureCreate(&(TextureInfo) {
+    .type = TEXTURE_2D,
+    .format = format,
+    .width = width,
+    .height = height,
+    .layers = 1,
+    .mipmaps = mipmaps,
+    .samples = 1,
+    .usage = TEXTURE_SAMPLE,
+    .srgb = true,
+    .sharedMemory = fd + 1,
+    .sharedMemorySize = size,
+    .label = (char*) label
+  });
+#else
+  lovrSetError("Shared textures are not supported on this platform");
+  return NULL;
+#endif
+}
+
+bool lovrTextureAcquire(Texture* texture) {
+  lovrCheck(texture->info.sharedMemorySize > 0 && texture->root == texture, "Only imported textures can be acquired");
+  if (!gpu_texture_acquire(texture->gpu)) {
+    lovrSetError("Failed to acquire texture: %s", gpu_get_error());
+    return false;
+  }
+  return true;
+}
+
+uint32_t lovrGraphicsGetTick(void) {
+  return state.tick;
+}
+
+bool lovrGraphicsIsTickComplete(uint32_t tick) {
+  return tick < state.tick && gpu_is_complete(tick);
 }
 
 Texture* lovrTextureCreateView(Texture* parent, const TextureViewInfo* info) {

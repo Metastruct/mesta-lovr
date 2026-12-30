@@ -273,6 +273,8 @@ typedef struct {
   uint32_t usage;
   bool srgb;
   uintptr_t handle;
+  int sharedMemory; // Linux: a file descriptor + 1 of another process's image, 0 for none
+  uint64_t sharedMemorySize;
   const char* label;
 } gpu_texture_info;
 
@@ -280,6 +282,7 @@ bool gpu_texture_init(gpu_texture* texture, gpu_texture_info* info);
 bool gpu_texture_init_view(gpu_texture* texture, gpu_texture_view_info* info);
 void gpu_texture_destroy(gpu_texture* texture);
 bool gpu_texture_upload(gpu_texture* texture, gpu_upload_info* info);
+bool gpu_texture_acquire(gpu_texture* texture);
 
 // Surface
 
@@ -780,6 +783,9 @@ typedef struct {
   uint32_t deviceId;
   uint32_t vendorId;
   char deviceName[256];
+  uint8_t deviceUUID[16];
+  uint8_t driverUUID[16];
+  bool sharedTextures;
   const char* renderer;
   uint32_t subgroupSize;
   double timestampOffset;

@@ -40,6 +40,9 @@ typedef struct {
   const char* renderer;
   uint32_t subgroupSize;
   bool discrete;
+  bool sharedTextures;
+  const uint8_t* deviceUUID;
+  const uint8_t* driverUUID;
 } GraphicsDevice;
 
 typedef struct {
@@ -252,6 +255,8 @@ typedef struct {
   struct Image** images;
   char* label;
   uintptr_t handle;
+  int sharedMemory; // See lovrTextureImport
+  uint64_t sharedMemorySize;
 } TextureInfo;
 
 typedef struct {
@@ -269,6 +274,12 @@ typedef enum {
 } FilterMode;
 
 bool lovrGraphicsGetWindowTexture(Texture** texture);
+// Textures drawn by another process on the same GPU and driver (Linux). fd is an opaque file descriptor of the image's memory,
+// closed or taken over in any case.  Call acquire before the first use of each new picture in it.
+Texture* lovrTextureImport(int fd, uint64_t size, uint32_t format, uint32_t width, uint32_t height, uint32_t mipmaps, const char* label);
+bool lovrTextureAcquire(Texture* texture);
+uint32_t lovrGraphicsGetTick(void);
+bool lovrGraphicsIsTickComplete(uint32_t tick);
 Texture* lovrTextureCreate(const TextureInfo* info);
 Texture* lovrTextureCreateView(Texture* parent, const TextureViewInfo* info);
 void lovrTextureDestroy(void* ref);

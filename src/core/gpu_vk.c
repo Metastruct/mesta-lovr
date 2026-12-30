@@ -60,6 +60,7 @@ struct gpu_texture {
   bool hostCopy;
   bool imported;
   bool srgb;
+  VkDeviceMemory sharedMemory;
 };
 
 struct gpu_sampler {
@@ -171,6 +172,7 @@ struct gpu_upload {
   VkImageAspectFlags aspect;
   VkBufferImageCopy copies[16];
   uint32_t copyCount;
+  bool acquire;
 };
 
 typedef struct gpu_victim {
@@ -245,6 +247,7 @@ typedef struct {
   bool copy2;
   bool formatFlags2;
   bool hostImageCopy;
+  bool externalMemoryFd;
   bool atomicFloat;
   bool calibratedTimestamps;
   bool float16Int8;
@@ -660,6 +663,100 @@ gpu_address gpu_tree_get_address(gpu_tree* tree) {
 
 // Texture
 
+// An image that another process made with the same VkImageCreateInfo on the same device and driver
+static bool importTexture(gpu_texture* texture, gpu_texture_info* info, gpu_texture_view_info* viewInfo) {
+#if defined(__linux__) && !defined(__ANDROID__)
+  ASSERT(state.extensions.externalMemoryFd, "GPU driver does not support shared textures") return false;
+
+  VkExternalMemoryImageCreateInfo externalInfo = {
+    .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+    .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
+  };
+
+  VkImageCreateInfo imageInfo = {
+    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    .pNext = &externalInfo,
+    .imageType = VK_IMAGE_TYPE_2D,
+    .format = convertFormat(texture->format, info->srgb),
+    .extent = { info->size[0], info->size[1], 1 },
+    .mipLevels = info->mipmaps,
+    .arrayLayers = 1,
+    .samples = VK_SAMPLE_COUNT_1_BIT,
+    .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+  };
+
+  VK(vkCreateImage(state.device, &imageInfo, NULL, &texture->handle), "vkCreateImage") {
+    return false;
+  }
+
+  VkMemoryRequirements requirements;
+  vkGetImageMemoryRequirements(state.device, texture->handle, &requirements);
+
+  if (requirements.size != info->sharedMemorySize) {
+    vkDestroyImage(state.device, texture->handle, NULL);
+    error("Shared texture has an unexpected size");
+    return false;
+  }
+
+  VkPhysicalDeviceMemoryProperties2 properties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
+  vkGetPhysicalDeviceMemoryProperties2(state.adapter, &properties);
+
+  // The exporter picks the first device local type too, imports have to use the same one
+  uint32_t memoryType = 0;
+  VkMemoryPropertyFlags flag = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+  while (memoryType < properties.memoryProperties.memoryTypeCount) {
+    bool allowed = requirements.memoryTypeBits & (1u << memoryType);
+    if (allowed && (properties.memoryProperties.memoryTypes[memoryType].propertyFlags & flag)) break;
+    memoryType++;
+  }
+
+  if (memoryType == properties.memoryProperties.memoryTypeCount) {
+    vkDestroyImage(state.device, texture->handle, NULL);
+    error("No memory type for shared texture");
+    return false;
+  }
+
+  VkMemoryAllocateInfo memoryInfo = {
+    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    .pNext = &(VkImportMemoryFdInfoKHR) {
+      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+      .pNext = &(VkMemoryDedicatedAllocateInfo) {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+        .image = texture->handle
+      },
+      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+      .fd = info->sharedMemory - 1
+    },
+    .allocationSize = requirements.size,
+    .memoryTypeIndex = memoryType
+  };
+
+  VK(vkAllocateMemory(state.device, &memoryInfo, NULL, &texture->sharedMemory), "vkAllocateMemory") {
+    vkDestroyImage(state.device, texture->handle, NULL);
+    return false;
+  }
+
+  // From here on the file descriptor belongs to Vulkan
+  info->sharedMemory = 0;
+  texture->memory = NULL;
+  nickname(texture->handle, VK_OBJECT_TYPE_IMAGE, info->label);
+
+  VkResult result = vkBindImageMemory(state.device, texture->handle, texture->sharedMemory, 0);
+
+  if (result != VK_SUCCESS || !gpu_texture_init_view(texture, viewInfo)) {
+    if (result != VK_SUCCESS) vkerror(result, "vkBindImageMemory");
+    vkDestroyImage(state.device, texture->handle, NULL);
+    vkFreeMemory(state.device, texture->sharedMemory, NULL);
+    return false;
+  }
+
+  return true;
+#else
+  error("Shared textures are not supported on this platform");
+  return false;
+#endif
+}
+
 bool gpu_texture_init(gpu_texture* texture, gpu_texture_info* info) {
   static const VkImageType imageTypes[] = {
     [GPU_TEXTURE_2D] = VK_IMAGE_TYPE_2D,
@@ -684,6 +781,7 @@ bool gpu_texture_init(gpu_texture* texture, gpu_texture_info* info) {
   texture->format = info->format;
   texture->hostCopy = false;
   texture->srgb = info->srgb;
+  texture->sharedMemory = VK_NULL_HANDLE;
 
   gpu_texture_view_info viewInfo = {
     .source = texture,
@@ -699,6 +797,10 @@ bool gpu_texture_init(gpu_texture* texture, gpu_texture_info* info) {
     return gpu_texture_init_view(texture, &viewInfo);
   } else {
     texture->imported = false;
+  }
+
+  if (info->sharedMemory) {
+    return importTexture(texture, info, &viewInfo);
   }
 
   bool mutableFormat = info->srgb && (info->usage & GPU_TEXTURE_STORAGE);
@@ -822,6 +924,7 @@ bool gpu_texture_init_view(gpu_texture* texture, gpu_texture_view_info* info) {
     texture->handle = info->source->handle;
     texture->memory = NULL;
     texture->imported = false;
+    texture->sharedMemory = VK_NULL_HANDLE;
     texture->layout = info->source->layout;
     texture->samples = info->source->samples;
     texture->layers = info->type == GPU_TEXTURE_3D ? 0 : layers;
@@ -889,6 +992,11 @@ bool gpu_texture_init_view(gpu_texture* texture, gpu_texture_view_info* info) {
 void gpu_texture_destroy(gpu_texture* texture) {
   condemn(texture->view, VK_OBJECT_TYPE_IMAGE_VIEW);
   if (texture->imported) return;
+  if (texture->sharedMemory) {
+    condemn(texture->handle, VK_OBJECT_TYPE_IMAGE);
+    condemn(texture->sharedMemory, VK_OBJECT_TYPE_DEVICE_MEMORY);
+    return;
+  }
   if (!texture->memory) return;
   condemn(texture->handle, VK_OBJECT_TYPE_IMAGE);
   release(texture->memory, texture->offset);
@@ -965,6 +1073,7 @@ bool gpu_texture_upload(gpu_texture* texture, gpu_upload_info* info) {
     upload->layout = texture->layout;
     upload->aspect = texture->aspect;
     upload->copyCount = 0;
+    upload->acquire = false;
 
     if (levels > 0) {
       void* data;
@@ -1008,6 +1117,24 @@ bool gpu_texture_upload(gpu_texture* texture, gpu_upload_info* info) {
     while (!atomic_compare_exchange_strong(&state.uploads, &upload->next, upload)) {
       continue;
     }
+  }
+
+  return true;
+}
+
+// Takes over what the other process drew, before anything in the next submit reads it
+bool gpu_texture_acquire(gpu_texture* texture) {
+  gpu_upload* upload = state.config.fnAlloc(sizeof(gpu_upload));
+  if (!upload) return false;
+
+  upload->image = texture->handle;
+  upload->layout = texture->layout;
+  upload->aspect = texture->aspect;
+  upload->copyCount = 0;
+  upload->acquire = true;
+  upload->next = state.uploads;
+  while (!atomic_compare_exchange_strong(&state.uploads, &upload->next, upload)) {
+    continue;
   }
 
   return true;
@@ -3144,6 +3271,9 @@ bool gpu_init(gpu_config* config) {
       { "VK_KHR_shader_non_semantic_info", config->debug, &state.extensions.shaderDebug },
       { "VK_KHR_shader_float_controls", true, &state.extensions.shaderFloatControls },
       { "VK_KHR_spirv_1_4", true, &state.extensions.spirv14 },
+#if defined(__linux__) && !defined(__ANDROID__)
+      { "VK_KHR_external_memory_fd", true, &state.extensions.externalMemoryFd },
+#endif
       { "VK_KHR_image_format_list", true, &state.extensions.formatList },
       { "VK_KHR_synchronization2", true, &state.extensions.synchronization2 },
       { "VK_KHR_dynamic_rendering", true, &state.extensions.dynamicRendering },
@@ -3190,7 +3320,8 @@ bool gpu_init(gpu_config* config) {
 
     VkPhysicalDeviceFragmentDensityMapOffsetPropertiesEXT fragmentDensityMapOffsetProperties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_OFFSET_PROPERTIES_EXT };
     VkPhysicalDeviceMultiviewProperties multiviewProperties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES };
-    VkPhysicalDeviceSubgroupProperties subgroupProperties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, .pNext = &multiviewProperties };
+    VkPhysicalDeviceIDProperties idProperties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, .pNext = &multiviewProperties };
+    VkPhysicalDeviceSubgroupProperties subgroupProperties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, .pNext = &idProperties };
     VkPhysicalDeviceProperties2 properties2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &subgroupProperties };
 
     if (state.extensions.foveationOffset) {
@@ -3206,6 +3337,9 @@ bool gpu_init(gpu_config* config) {
       config->device->deviceId = properties->deviceID;
       config->device->vendorId = properties->vendorID;
       memcpy(config->device->deviceName, properties->deviceName, MIN(sizeof(config->device->deviceName), sizeof(properties->deviceName)));
+      memcpy(config->device->deviceUUID, idProperties.deviceUUID, sizeof(idProperties.deviceUUID));
+      memcpy(config->device->driverUUID, idProperties.driverUUID, sizeof(idProperties.driverUUID));
+      config->device->sharedTextures = state.extensions.externalMemoryFd;
       config->device->renderer = "Vulkan";
       config->device->subgroupSize = subgroupProperties.subgroupSize;
     }
@@ -3889,8 +4023,10 @@ bool gpu_submit(gpu_stream** streams, uint32_t count, uint32_t tick) {
           .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR, // TODO improve
           .srcAccessMask = VK_ACCESS_2_NONE_KHR,
           .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT_KHR | VK_ACCESS_2_MEMORY_WRITE_BIT_KHR,
-          .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-          .newLayout = upload->layout
+          .oldLayout = upload->acquire ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+          .newLayout = upload->layout,
+          .srcQueueFamilyIndex = upload->acquire ? VK_QUEUE_FAMILY_EXTERNAL : VK_QUEUE_FAMILY_IGNORED,
+          .dstQueueFamilyIndex = upload->acquire ? state.queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED
         }
       });
     }

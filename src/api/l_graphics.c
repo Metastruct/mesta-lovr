@@ -584,6 +584,13 @@ static int l_lovrGraphicsGetDevice(lua_State* L) {
   lua_pushstring(L, device.renderer), lua_setfield(L, -2, "renderer");
   lua_pushinteger(L, device.subgroupSize), lua_setfield(L, -2, "subgroupSize");
   lua_pushboolean(L, device.discrete), lua_setfield(L, -2, "discrete");
+  if (device.sharedTextures) { // deviceUUID and driverUUID in hex: who shares textures with us has to use the same
+    char uuid[65];
+    for (uint32_t i = 0; i < 32; i++) {
+      snprintf(uuid + 2 * i, 3, "%02x", i < 16 ? device.deviceUUID[i] : device.driverUUID[i - 16]);
+    }
+    lua_pushstring(L, uuid), lua_setfield(L, -2, "uuid");
+  }
   return 1;
 }
 
@@ -1150,6 +1157,37 @@ static int l_lovrGraphicsNewTexture(lua_State* L) {
   }
 
   return luax_yieldjob(L, luax_loadtexture, luax_pushtexture, context, 1);
+}
+
+// importTexture(fd, size in bytes, format, width, height, mipmaps, [label]) -> Texture, or nil and why.  fd is gone afterwards
+static int l_lovrGraphicsImportTexture(lua_State* L) {
+  int fd = luaL_checkinteger(L, 1);
+  uint64_t size = (uint64_t) luaL_checknumber(L, 2);
+  uint32_t format = luax_checkenum(L, 3, TextureFormat, NULL);
+  uint32_t width = luax_checku32(L, 4);
+  uint32_t height = luax_checku32(L, 5);
+  uint32_t mipmaps = luax_checku32(L, 6);
+  Texture* texture = lovrTextureImport(fd, size, format, width, height, mipmaps, luaL_optstring(L, 7, NULL));
+  if (!texture) {
+    lua_pushnil(L);
+    lua_pushstring(L, lovrGetError());
+    return 2;
+  }
+  luax_pushtype(L, Texture, texture);
+  lovrRelease(texture, lovrTextureDestroy);
+  return 1;
+}
+
+// The number of the submit that is being prepared
+static int l_lovrGraphicsGetTick(lua_State* L) {
+  lua_pushnumber(L, lovrGraphicsGetTick());
+  return 1;
+}
+
+// Whether the GPU is done with a submit
+static int l_lovrGraphicsIsTickComplete(lua_State* L) {
+  lua_pushboolean(L, lovrGraphicsIsTickComplete(luax_checku32(L, 1)));
+  return 1;
 }
 
 static int l_lovrGraphicsNewTextureView(lua_State* L) {
@@ -1883,6 +1921,9 @@ static const luaL_Reg lovrGraphics[] = {
   { "getDefaultFont", l_lovrGraphicsGetDefaultFont },
   { "newBuffer", l_lovrGraphicsNewBuffer },
   { "newTexture", l_lovrGraphicsNewTexture },
+  { "importTexture", l_lovrGraphicsImportTexture },
+  { "getTick", l_lovrGraphicsGetTick },
+  { "isTickComplete", l_lovrGraphicsIsTickComplete },
   { "newTextureView", l_lovrGraphicsNewTextureView },
   { "newSampler", l_lovrGraphicsNewSampler },
   { "compileShader", l_lovrGraphicsCompileShader },

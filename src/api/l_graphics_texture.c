@@ -256,6 +256,13 @@ static int l_lovrTextureSetSampler(lua_State* L) {
   }
 }
 
+// Before the first use of each new picture in an imported texture
+static int l_lovrTextureAcquire(lua_State* L) {
+  Texture* texture = luax_checktype(L, 1, Texture);
+  luax_assert(L, lovrTextureAcquire(texture));
+  return 0;
+}
+
 static int l_lovrTextureToString(lua_State* L) {
   Texture* texture = luax_checktype(L, 1, Texture);
   const char* label = lovrTextureGetInfo(texture)->label;
@@ -283,6 +290,7 @@ const luaL_Reg lovrTexture[] = {
   { "setPixels", l_lovrTextureSetPixels },
   { "clear", l_lovrTextureClear },
   { "generateMipmaps", l_lovrTextureGenerateMipmaps },
+  { "acquire", l_lovrTextureAcquire },
   { "getSampler", l_lovrTextureGetSampler },
   { "setSampler", l_lovrTextureSetSampler },
   { "__tostring", l_lovrTextureToString },

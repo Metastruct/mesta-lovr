@@ -304,6 +304,10 @@ void gpu_texture_destroy(gpu_texture* texture) {
   wgpu_object_destroy(texture->handle);
 }
 
+bool gpu_texture_acquire(gpu_texture* texture) {
+  return false;
+}
+
 bool gpu_texture_upload(gpu_texture* texture, gpu_upload_info* info) {
   uint32_t layers = info->extent[2];
   uint32_t levels = info->extent[3];
